@@ -1,5 +1,6 @@
 use std::{fmt::Debug, io::Read};
 
+use base64::prelude::*;
 use fancy_regex::Regex;
 use hyper::http::request::Parts;
 use mirrord_protocol::tcp::HttpMethodFilter;
@@ -27,6 +28,16 @@ pub enum HttpFilter {
 
     /// Filter based on request body
     Body(HttpBodyFilter),
+
+    /// Filter based on JWT content
+    Jwt {
+        /// Name of the header containing the JWT
+        header_name: String,
+        /// JSONPath query to extract value from JWT payload
+        key: JsonPath,
+        /// Regex to match against the extracted value
+        filter: Regex,
+    },
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -61,6 +72,15 @@ impl TryFrom<&mirrord_protocol::tcp::HttpFilter> for HttpFilter {
             mirrord_protocol::tcp::HttpFilter::Body(http_body_filter) => {
                 Ok(Self::Body(http_body_filter.try_into()?))
             }
+            mirrord_protocol::tcp::HttpFilter::Jwt {
+                header_name,
+                key,
+                filter,
+            } => Ok(Self::Jwt {
+                header_name: header_name.clone(),
+                key: JsonPath::parse(&key.to_string())?,
+                filter: Regex::new(filter)?,
+            }),
         }
     }
 }
@@ -171,6 +191,43 @@ impl HttpFilter {
                         })
                     }
                 }
+            }
+            Self::Jwt {
+                header_name,
+                key,
+                filter,
+            } => {
+                let Some(jwt_payload) = parts
+                    .headers
+                    .get(header_name)
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|jwt_str| {
+                        let parts: Vec<&str> = jwt_str.split('.').collect();
+                        if parts.len() == 3 {
+                            Some(parts[1]) // Return the payload part
+                        } else {
+                            None
+                        }
+                    })
+                    .and_then(|payload_b64| {
+                        base64::prelude::BASE64_URL_SAFE_NO_PAD
+                            .decode(payload_b64)
+                            .ok()
+                    })
+                    .and_then(|payload_bytes| serde_json::from_slice(&payload_bytes).ok())
+                else {
+                    return false;
+                };
+
+                let results = key.query(&jwt_payload);
+
+                results.iter().any(|v| {
+                    match v {
+                        Value::String(s) => filter.is_match(s),
+                        other => filter.is_match(&other.to_string()),
+                    }
+                    .is_ok_and(|t| t)
+                })
             }
         }
     }
@@ -284,5 +341,51 @@ mod test {
             .0;
         let filter: HttpFilter = TryFrom::try_from(&tcp_filter).unwrap();
         assert!(!filter.matches::<&[u8]>(&mut input, None));
+    }
+
+    #[test]
+    fn jwt_filter() {
+        // Create a JWT with payload: {"user": {"email": "test@example.com"}}
+        // Header: {"alg": "HS256", "typ": "JWT"}
+        // Payload: {"user": {"email": "test@example.com"}}
+        // For simplicity, we'll use a pre-computed JWT
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyIjp7ImVtYWlsIjoidGVzdEBleGFtcGxlLmNvbSJ9fQ.dGVzdA";
+
+        let tcp_filter = tcp::HttpFilter::Jwt {
+            header_name: "Authorization".to_string(),
+            key: tcp::JsonPathQuery::new_unchecked("$.user.email".to_string()),
+            filter: tcp::Filter::new("test@example.com".to_string()).unwrap(),
+        };
+
+        // Should match
+        let mut input = Request::builder()
+            .method("GET")
+            .uri("https://api.example.com/test")
+            .header("Authorization", jwt)
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let filter: HttpFilter = TryFrom::try_from(&tcp_filter).unwrap();
+        assert!(filter.matches::<&[u8]>(&mut input, None));
+
+        // Should not match wrong email
+        let tcp_filter_fail = tcp::HttpFilter::Jwt {
+            header_name: "Authorization".to_string(),
+            key: tcp::JsonPathQuery::new_unchecked("$.user.email".to_string()),
+            filter: tcp::Filter::new("wrong@example.com".to_string()).unwrap(),
+        };
+        let filter_fail: HttpFilter = TryFrom::try_from(&tcp_filter_fail).unwrap();
+        assert!(!filter_fail.matches::<&[u8]>(&mut input, None));
+
+        // Should not match missing header
+        let mut input_no_header = Request::builder()
+            .method("GET")
+            .uri("https://api.example.com/test")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        assert!(!filter.matches::<&[u8]>(&mut input_no_header, None));
     }
 }

@@ -11,6 +11,7 @@ use std::{
 
 use bincode::{Decode, Encode};
 use bytes::Bytes;
+use derive_more::Display;
 use http_body_util::BodyExt;
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, Uri, Version,
@@ -220,7 +221,7 @@ impl std::ops::Deref for Filter {
 
 /// Wraps the string that will become a [`serde_json_path::JsonPath`], providing a nice API in
 /// `JsonPathQuery::new` that validates the regex.
-#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+#[derive(Encode, Display, Decode, Debug, PartialEq, Eq, Clone)]
 pub struct JsonPathQuery(String);
 impl JsonPathQuery {
     pub fn new(query_str: String) -> Result<Self, serde_json_path::ParseError> {
@@ -353,6 +354,16 @@ pub enum HttpFilter {
 
     /// Filter by body
     Body(HttpBodyFilter),
+
+    /// Filter by JWT content
+    Jwt {
+        /// Name of the header containing the JWT
+        header_name: String,
+        /// JSONPath query to extract value from JWT payload
+        key: JsonPathQuery,
+        /// Regex to match against the extracted value
+        filter: Filter,
+    },
 }
 
 impl Display for HttpFilter {
@@ -390,6 +401,13 @@ impl Display for HttpFilter {
                 }
             },
             HttpFilter::Body(filter) => write!(f, "body={filter}"),
+            HttpFilter::Jwt {
+                header_name,
+                key,
+                filter,
+            } => {
+                write!(f, "jwt(header={header_name}, key={key}, filter={filter})")
+            }
         }
     }
 }
@@ -600,6 +618,11 @@ pub static MIRROR_HTTP_FILTER_VERSION: LazyLock<VersionReq> =
 /// ([`HttpFilter::Body`]) by JSON.
 pub static HTTP_BODY_JSON_FILTER_VERSION: LazyLock<VersionReq> =
     LazyLock::new(|| ">=1.23.0".parse().expect("Bad Identifier"));
+
+/// Minimal mirrord-protocol version that allows JWT filtering
+/// ([`HttpFilter::Jwt`]).
+pub static HTTP_JWT_FILTER_VERSION: LazyLock<VersionReq> =
+    LazyLock::new(|| ">=1.24.0".parse().expect("Bad Identifier"));
 
 /// Protocol break - on version 2, please add source port, dest/src IP to the message
 /// so we can avoid losing this information.

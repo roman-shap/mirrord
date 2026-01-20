@@ -3,7 +3,8 @@ use std::{ops::Not, sync::LazyLock};
 use mirrord_analytics::CollectAnalytics;
 use mirrord_config_derive::MirrordConfig;
 use mirrord_protocol::tcp::{
-    HTTP_BODY_JSON_FILTER_VERSION, HTTP_COMPOSITE_FILTER_VERSION, HTTP_METHOD_FILTER_VERSION,
+    HTTP_BODY_JSON_FILTER_VERSION, HTTP_COMPOSITE_FILTER_VERSION, HTTP_JWT_FILTER_VERSION,
+    HTTP_METHOD_FILTER_VERSION,
 };
 use schemars::JsonSchema;
 use semver::{Version, VersionReq};
@@ -13,6 +14,35 @@ use crate::{
     config::{ConfigContext, ConfigError, from_env::FromEnv, source::MirrordConfigSource},
     util::{MirrordToggleableConfig, VecOrSingle},
 };
+
+/// JWT filter configuration for HTTP traffic filtering.
+///
+/// Filters HTTP requests based on JWT (JSON Web Token) content extracted from headers.
+#[derive(MirrordConfig, PartialEq, Eq, Clone, Debug, JsonSchema, Serialize, Deserialize)]
+pub struct JwtFilter {
+    /// ##### feature.network.incoming.http_filter.jwt_filter.header_name {#feature-network-incoming-http_filter-jwt_filter-header_name}
+    ///
+    /// The name of the HTTP header containing the JWT token.
+    ///
+    /// The JWT should be in the format: `header.payload.signature` where the payload
+    /// is base64url-encoded JSON.
+    pub header_name: String,
+
+    /// ##### feature.network.incoming.http_filter.jwt_filter.key {#feature-network-incoming-http_filter-jwt_filter-key}
+    ///
+    /// JSONPath query to extract the value from the decoded JWT payload.
+    ///
+    /// For example, "user.email" would extract the email field from a user object
+    /// in the JWT payload.
+    pub key: String,
+
+    /// ##### feature.network.incoming.http_filter.jwt_filter.filter {#feature-network-incoming-http_filter-jwt_filter-filter}
+    ///
+    /// Regex pattern to match against the extracted JWT value.
+    ///
+    /// Supports regexes validated by the [`fancy-regex`](https://docs.rs/fancy-regex/latest/fancy_regex/) crate.
+    pub filter: String,
+}
 
 /// Filter configuration for the HTTP traffic stealer feature.
 ///
@@ -167,6 +197,28 @@ pub struct HttpFilterConfig {
     /// ```
     pub any_of: Option<Vec<InnerFilter>>,
 
+    /// ##### feature.network.incoming.http_filter.jwt_filter {#feature-network-incoming-http_filter-jwt_filter}
+    ///
+    /// Filter HTTP requests based on JWT (JSON Web Token) content.
+    ///
+    /// The JWT is extracted from the specified header, decoded, and then filtered
+    /// based on a JSONPath query and regex match.
+    ///
+    /// Example:
+    /// ```json
+    /// {
+    ///   "jwt_filter": {
+    ///     "header_name": "X-Auth-Claims",
+    ///     "key": "user.email",
+    ///     "filter": "john_doe@company.com$"
+    ///   }
+    /// }
+    /// ```
+    ///
+    /// This will decode the JWT from the "X-Auth-Claims" header and filter requests
+    /// where the "user.email" field matches the regex "john_doe@company.com$".
+    pub jwt_filter: Option<JwtFilter>,
+
     /// ##### feature.network.incoming.http_filter.ports {#feature-network-incoming-http_filter-ports}
     ///
     /// Activate the HTTP traffic filter only for these ports. When
@@ -183,6 +235,7 @@ impl HttpFilterConfig {
             || self.all_of.is_some()
             || self.any_of.is_some()
             || self.body_filter.is_some()
+            || self.jwt_filter.is_some()
     }
 
     pub fn ensure_usable_with(
@@ -190,7 +243,7 @@ impl HttpFilterConfig {
         agent_protocol_version: Option<Version>,
     ) -> Result<(), ConfigError> {
         #![allow(clippy::type_complexity)]
-        static REQUIREMENTS: [(fn(&HttpFilterConfig) -> bool, &LazyLock<VersionReq>, &str); 3] = [
+        static REQUIREMENTS: [(fn(&HttpFilterConfig) -> bool, &LazyLock<VersionReq>, &str); 4] = [
             (
                 HttpFilterConfig::is_composite,
                 &HTTP_COMPOSITE_FILTER_VERSION,
@@ -205,6 +258,11 @@ impl HttpFilterConfig {
                 HttpFilterConfig::has_json_body_filter,
                 &HTTP_BODY_JSON_FILTER_VERSION,
                 "JSON body filters",
+            ),
+            (
+                |config| config.jwt_filter.is_some(),
+                &HTTP_JWT_FILTER_VERSION,
+                "JWT filters",
             ),
         ];
 
@@ -430,6 +488,8 @@ impl MirrordToggleableConfig for HttpFilterFileConfig {
 
         let body_filter = None;
 
+        let jwt_filter = None;
+
         let ports = FromEnv::new("MIRRORD_HTTP_FILTER_PORTS")
             .source_value(context)
             .transpose()?;
@@ -441,6 +501,7 @@ impl MirrordToggleableConfig for HttpFilterFileConfig {
             body_filter,
             all_of,
             any_of,
+            jwt_filter,
             ports,
         })
     }
@@ -450,6 +511,7 @@ impl CollectAnalytics for &HttpFilterConfig {
     fn collect_analytics(&self, analytics: &mut mirrord_analytics::Analytics) {
         analytics.add("header_filter", self.header_filter.is_some());
         analytics.add("path_filter", self.path_filter.is_some());
+        analytics.add("jwt_filter", self.jwt_filter.is_some());
         analytics.add("ports", self.count_filtered_ports());
     }
 }

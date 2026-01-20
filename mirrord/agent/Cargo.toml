@@ -74,6 +74,7 @@ axum = { version = "0.7", features = ["macros"] }
 procfs = "0.17.0"
 rcgen.workspace = true
 serde_json_path.workspace = true
+base64 = "0.22"
 dns-lookup = "3"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

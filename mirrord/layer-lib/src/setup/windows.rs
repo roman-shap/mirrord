@@ -248,6 +248,7 @@ impl IncomingMode {
                 body_filter: None,
                 all_of: None,
                 any_of: None,
+                jwt_filter: None,
                 ports: _ports,
             } => HttpFilter::Path(Filter::new(path.into()).expect("invalid filter expression")),
 
@@ -258,6 +259,7 @@ impl IncomingMode {
                 body_filter: None,
                 all_of: None,
                 any_of: None,
+                jwt_filter: None,
                 ports: _ports,
             } => HttpFilter::Header(Filter::new(header.into()).expect("invalid filter expression")),
 
@@ -268,6 +270,7 @@ impl IncomingMode {
                 body_filter: None,
                 all_of: None,
                 any_of: None,
+                jwt_filter: None,
                 ports: _ports,
             } => HttpFilter::Method(
                 HttpMethodFilter::from_str(method).expect("invalid method filter string"),
@@ -280,6 +283,7 @@ impl IncomingMode {
                 body_filter: Some(filter),
                 all_of: None,
                 any_of: None,
+                jwt_filter: None,
                 ports: _ports,
             } => HttpFilter::Body(Self::parse_body_filter(filter)),
 
@@ -290,6 +294,7 @@ impl IncomingMode {
                 body_filter: None,
                 all_of: Some(filters),
                 any_of: None,
+                jwt_filter: None,
                 ports: _ports,
             } => Self::make_composite_filter(true, filters),
 
@@ -300,8 +305,24 @@ impl IncomingMode {
                 body_filter: None,
                 all_of: None,
                 any_of: Some(filters),
+                jwt_filter: None,
                 ports: _ports,
             } => Self::make_composite_filter(false, filters),
+
+            HttpFilterConfig {
+                path_filter: None,
+                header_filter: None,
+                method_filter: None,
+                body_filter: None,
+                all_of: None,
+                any_of: None,
+                jwt_filter: Some(jwt_filter),
+                ports: _ports,
+            } => HttpFilter::Jwt {
+                header_name: jwt_filter.header_name.clone(),
+                key: JsonPathQuery::new_unchecked(jwt_filter.key.clone()),
+                filter: Filter::new(jwt_filter.filter.clone()).expect("invalid jwt filter expression"),
+            },
 
             _ => panic!("No HTTP filters specified, this should have been caught earlier"),
         }

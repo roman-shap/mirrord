@@ -4560,6 +4560,7 @@ dependencies = [
  "actix-codec",
  "async-pidfd",
  "axum 0.7.9",
+ "base64 0.22.1",
  "bollard",
  "bytes",
  "clap",
